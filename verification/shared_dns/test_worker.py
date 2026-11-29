@@ -52,9 +52,9 @@ class SharedWorkerTests(TestCase):
         extra_runtime = destinations.runtime
         self.stack.enter_context(patch.object(dns_reconcile, 'configuration', return_value=self.config))
         self.stack.enter_context(patch.object(shared, 'open_runtime',
-            side_effect=lambda config, root, **kw: primary_runtime(
+            side_effect=lambda config, root, collector=None, provider_factory=None, **kw: primary_runtime(
                 config, root, collector=self.collector, provider_factory=lambda _: self.provider, **kw)))
-        def open_extra(destination, root, **kw):
+        def open_extra(destination, root, collector=None, provider_factory=None, **kw):
             p = self.extra if destination.pk == 'additional' else self.extra2
             return extra_runtime(destination, root, collector=self.collector,
                                  provider_factory=lambda _: p, **kw)
