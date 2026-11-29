@@ -45,4 +45,5 @@ jobs:
           from zog.network_register import scheduled_worker
           assert Path(scheduled_worker.__file__).resolve().is_relative_to(Path("dependencies/network-register").resolve())
           PY
-          python tools/test-backend.py verification.shared_dns.test_worker
+          export STATION_ACCESS_STATE_DIRECTORY="$(mktemp -d)"
+          python -m pytest -v verification/shared_dns/test_worker.py
