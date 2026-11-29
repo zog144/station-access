@@ -1,0 +1,48 @@
+name: Shared DNS worker consumer integration
+
+on:
+  pull_request:
+  push:
+    branches: [review/shared-dns-worker-consumer-20261129]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  joint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: zog144/network-register
+          ref: 0c0c3261e63194d23f3b0c7054cc5d3c6496787d
+          path: dependencies/network-register
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: zog144/host-identify
+          ref: 1a5eac0b255c995022db6a3a4c0051efffa748cc
+          path: dependencies/host-identify
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install exact source test companions
+        run: |
+          test "$(git -C dependencies/network-register rev-parse HEAD)" = "0c0c3261e63194d23f3b0c7054cc5d3c6496787d"
+          test "$(git -C dependencies/host-identify rev-parse HEAD)" = "1a5eac0b255c995022db6a3a4c0051efffa748cc"
+          python -m pip install -r requirements-security-tested.txt 'dnspython>=2.8,<3'
+          python -m pip install --no-deps -e dependencies/network-register -e dependencies/host-identify -e .
+      - name: Exercise actual shared worker with Django and fake providers
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zog.network_register import scheduled_worker
+          assert Path(scheduled_worker.__file__).resolve().is_relative_to(Path("dependencies/network-register").resolve())
+          PY
+          python tools/test-backend.py verification.shared_dns.test_worker
