@@ -1,0 +1,89 @@
+name: Shared DNS worker consumer integration
+
+on:
+  pull_request:
+  push:
+    branches: [review/shared-dns-worker-consumer-20261129, review/integrated-dns-lock-worker-20261201]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  joint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: zog144/network-register
+          ref: 0c0c3261e63194d23f3b0c7054cc5d3c6496787d
+          path: dependencies/network-register
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: zog144/host-identify
+          ref: 1a5eac0b255c995022db6a3a4c0051efffa748cc
+          path: dependencies/host-identify
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install exact source test companions
+        run: |
+          test "$(git -C dependencies/network-register rev-parse HEAD)" = "0c0c3261e63194d23f3b0c7054cc5d3c6496787d"
+          test "$(git -C dependencies/host-identify rev-parse HEAD)" = "1a5eac0b255c995022db6a3a4c0051efffa748cc"
+          python -m pip install -r requirements-security-tested.txt 'dnspython>=2.8,<3'
+          python -m pip install --no-deps -e dependencies/network-register -e dependencies/host-identify -e .
+      - name: Exercise actual shared worker with Django and fake providers
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zog.network_register import scheduled_worker
+          assert Path(scheduled_worker.__file__).resolve().is_relative_to(Path("dependencies/network-register").resolve())
+          PY
+          export STATION_ACCESS_STATE_DIRECTORY="$(mktemp -d)"
+          python -m pytest -v verification/shared_dns/test_worker.py tests/host_registry/test_dns_lock_adoption.py tests/host_registry/test_dns_empty_bootstrap.py
+      - name: Build exact integrated station wheel
+        run: |
+          git merge-base --is-ancestor aa253533e8f1955cd269188eccadf0f97c6ff03f HEAD
+          git diff --exit-code aa253533e8f1955cd269188eccadf0f97c6ff03f HEAD -- frontend public-companion-pins.json pyproject.toml src/zog/station_access/host_registry/setup_configuration.py src/zog/station_access/host_registry/setup_views.py tests/host_registry/test_setup.py
+          git diff --exit-code ce1eb6554d906d4216d3e6504ab7daff4e4a1c5f HEAD -- src/zog/station_access/host_registry/dns_controller_lock.py src/zog/station_access/host_registry/dns_lock_adoption.py src/zog/station_access/host_registry/management/commands/adopt_dns_controller_lock.py
+          git diff --exit-code cad8959b388005192f0ab888d5fa62586a66e0cf HEAD -- verification/shared_dns/test_worker.py
+          python -m pip install 'build==1.3.0' 'setuptools==80.9.0' 'wheel==0.45.1'
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-wheel"
+          python tools/verify-dns-wheel.py "$RUNNER_TEMP/dns-wheel"
+          python -m venv "$RUNNER_TEMP/dns-wheel-install"
+          "$RUNNER_TEMP/dns-wheel-install/bin/python" -m pip install --no-deps --no-compile "$RUNNER_TEMP/dns-wheel/"*.whl
+          cd "$RUNNER_TEMP"
+          dns-wheel-install/bin/python -I -B - <<'PY'
+          import base64, hashlib, importlib.metadata as md
+          from pathlib import Path
+          d = md.distribution("station-access")
+          for f in d.files:
+              p = Path(d.locate_file(f))
+              assert p.is_file(), str(f)
+              if f.hash is None:
+                  assert str(f).endswith(".dist-info/RECORD"), str(f)
+                  continue
+              raw = p.read_bytes()
+              assert f.hash.mode == "sha256"
+              assert f.hash.value == base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip("="), str(f)
+              assert f.size == len(raw), str(f)
+          p = Path(d.locate_file("zog/station_access/host_registry/dns_controller_lock.py"))
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == "8f7c83c1a5132c83ccb003fd49841fe3d52e45471294ed6b15fc0fa5dbeb2202"
+          print("INSTALLED_RECORD_PASS", len(d.files))
+          PY
+      - name: Retain CI wheel and exact RECORD evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: station-access-dns-lock-reviewed-wheel
+          path: ${{ runner.temp }}/dns-wheel/
+          retention-days: 14
+          if-no-files-found: error

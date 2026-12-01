@@ -152,6 +152,51 @@ class EmptySharedBootstrapTests(TestCase):
         self.assertEqual(SecurityAudit.objects.filter(action="dns-empty-bootstrap").count(), 1)
         self.assertFalse(Host.objects.exists())
 
+    def test_adopted_lock_bootstrap_retains_original_evidence(self):
+        from zog.station_access.host_registry import dns_lock_adoption as adoption
+        from zog.station_access.host_registry.setup_views import dns_controller_status
+        self.root.mkdir(mode=0o700)
+        lock = self.root / "controller.lock"
+        lock.touch(mode=0o600)
+        before = lock.stat()
+        prior = adoption.review(owner=self.admin.pk)
+        candidate = adoption.review(owner=self.admin.pk)
+        adoption.commit(owner=self.admin.pk, review_id=candidate["review_id"])
+        marker = self.root / "controller-lock-identity.json"
+        paths = [marker] + [self.root / ("dns-review-" + v["review_id"] + ".json")
+                            for v in (prior, candidate)]
+        saved = [(p.read_bytes(), p.stat().st_ino) for p in paths]
+        self.assertEqual(dns_controller_status(), "bootstrap_pending")
+        proposal = self.review()
+        self.assertEqual(self.commit(proposal)["writer"], "shared")
+        self.assertEqual(dns_controller_status(), "shared")
+        self.assertEqual(bootstrap.inspect(owner=self.admin.pk,
+                         review_id=proposal["review_id"])["provider_writes"], 0)
+        self.assertTrue(self.commit(proposal)["replayed"])
+        self.assertEqual((before.st_dev, before.st_ino),
+                         (lock.stat().st_dev, lock.stat().st_ino))
+        self.assertEqual(saved, [(p.read_bytes(), p.stat().st_ino) for p in paths])
+
+    def test_unselected_adoption_review_corruption_blocks_bootstrap(self):
+        from zog.station_access.host_registry import dns_lock_adoption as adoption
+        self.root.mkdir(mode=0o700)
+        (self.root / "controller.lock").touch(mode=0o600)
+        prior = adoption.review(owner=self.admin.pk)
+        candidate = adoption.review(owner=self.admin.pk)
+        adoption.commit(owner=self.admin.pk, review_id=candidate["review_id"])
+        proposal = self.review()
+        receipt = self.root / ("dns-review-" + prior["review_id"] + ".json")
+        alias = self.state / "receipt-alias"
+        os.link(receipt, alias)
+        with self.assertRaises(bootstrap.EmptyBootstrapError):
+            self.commit(proposal)
+        alias.unlink()
+        receipt.write_text('{"tampered":true}')
+        with self.assertRaises(bootstrap.EmptyBootstrapError):
+            self.commit(proposal)
+        self.assertFalse((self.root / "configuration.json").exists())
+        self.assertFalse((self.root / "controller.json").exists())
+
     def test_review_requires_fixed_config_path_and_valid_owner(self):
         with override_settings(HOST_DNS_CONFIGURATION=""):
             with self.assertRaises(bootstrap.EmptyBootstrapError):
@@ -319,11 +364,13 @@ class EmptySharedBootstrapTests(TestCase):
         config = json.loads((self.root / "configuration.json").read_text())
         path = self.root / "controller.lock"
         original_inode = path.stat().st_ino
+        replacement = self.root / "replacement-inode"
+        replacement.write_text("replacement")
+        replacement.chmod(0o600)
+        self.assertNotEqual(original_inode, replacement.stat().st_ino)
         with self.assertRaises(NetworkError):
             with controller_lock(config, modes=("shared",)):
-                path.unlink()
-                path.write_text("replacement")
-                path.chmod(0o600)
+                os.replace(replacement, path)
                 self.assertNotEqual(original_inode, path.stat().st_ino)
                 # A new worker must refuse the replacement pathname,
                 # even while the original inode remains locked.
