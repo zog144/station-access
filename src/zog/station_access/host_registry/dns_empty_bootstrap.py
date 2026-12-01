@@ -106,7 +106,21 @@ def _allowed_files(root, *, committed=False):
     # bootstrap to proceed, including old and non-selected reviews.
     for review in root.glob("dns-review-*.json"):
         key = review.name[len("dns-review-"):-len(".json")]
-        _load_review(root, key)
+        # Adoption and bootstrap share this namespace but have distinct
+        # schemas. Validate the entire protected file before dispatching;
+        # never accept a file just because its name has the review prefix.
+        from . import dns_lock_adoption as adoption
+        try:
+            raw, _ = adoption._read_bytes(review)
+            value = json.loads(raw)
+            if type(value) is not dict:
+                raise EmptyBootstrapError("invalid-review")
+            if value.get("kind") == adoption.KIND:
+                adoption._load(root, key)
+            else:
+                _load_review(root, key)
+        except (adoption.LockAdoptionError, OSError, ValueError, TypeError, UnicodeError):
+            raise EmptyBootstrapError("invalid-review") from None
         allowed.add(review.name)
     if committed:
         allowed.update({"controller.json", "configuration.json", "empty-bootstrap.json",
