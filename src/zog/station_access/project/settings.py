@@ -162,6 +162,9 @@ HOST_MANAGED_SIGNING_KEY_FILE = os.environ.get('HOST_MANAGED_SIGNING_KEY_FILE', 
 
 # Explicit managed beacon session opt-in. Dedicated signer and authority remain
 # required by the endpoint; commands and archive delivery are not enabled here.
+# Optional paired pins for reviewed in-place managed configuration.
+HOST_MANAGED_EXPECTED_KEY_ID = os.environ.get("HOST_MANAGED_EXPECTED_KEY_ID", "")
+HOST_MANAGED_REGISTRY_ID = os.environ.get("HOST_MANAGED_REGISTRY_ID", "")
 HOST_MANAGED_ADMISSION_ENABLED = os.environ.get("HOST_MANAGED_ADMISSION_ENABLED", "0") == "1"
 
 # Optional atomic versioned frontend selection; takes precedence over the legacy directory.
