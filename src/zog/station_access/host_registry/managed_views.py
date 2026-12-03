@@ -21,7 +21,20 @@ def signer():
     storage.directory(path.parent)
     key=serialization.load_pem_private_key(storage.read_owned(path,0o600),password=None)
     if not isinstance(key,Ed25519PrivateKey):raise ValueError('Ed25519 required')
+    expected=getattr(settings,"HOST_MANAGED_EXPECTED_KEY_ID","")
+    registry=getattr(settings,"HOST_MANAGED_REGISTRY_ID","")
+    if expected or registry:
+        if (not re.fullmatch(r"[a-f0-9]{64}",expected) or
+                not re.fullmatch(r"[a-z][a-z0-9-]{0,63}",registry) or
+                signatures.fingerprint(key.public_key())!=expected):
+            raise RuntimeError("Managed authority pin mismatch")
     return key
+
+
+def check_registry(value):
+    registry=getattr(settings,"HOST_MANAGED_REGISTRY_ID","")
+    if registry and value["registry_id"]!=registry:
+        raise ValueError("Wrong managed registry")
 
 
 def parse(value):
@@ -50,6 +63,7 @@ def establish(request,host_id):
         return response({'code':'managed-admission-disabled'},503)
     try:
         value=parse(body(request))
+        check_registry(value)
         authority=managed.identifier(settings.HOST_MANAGED_AUTHORITY_ID)
         if value['authority_id']!=authority:raise ValueError('Wrong authority')
         fp=request.headers.get('X-Host-Key','')
@@ -112,6 +126,7 @@ def reconcile(request,host_id):
         if type(value) is not dict or set(value)!={'version','operation_id','journal_sha256','pending'} or type(value['version']) is not int or value['version']!=1:
             raise ValueError('Invalid recovery request')
         operation=managed.identifier(value['operation_id']);pending=parse(value['pending'])
+        check_registry(pending)
         if not isinstance(value['journal_sha256'],str) or not re.fullmatch('[a-f0-9]{64}',value['journal_sha256']):raise ValueError('Invalid digest')
         authority=managed.identifier(settings.HOST_MANAGED_AUTHORITY_ID)
         if pending['authority_id']!=authority:raise ValueError('Wrong authority')
