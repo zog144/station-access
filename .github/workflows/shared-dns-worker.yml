@@ -38,7 +38,7 @@ jobs:
         run: |
           test "$(git -C dependencies/network-register rev-parse HEAD)" = "8c1d2d8c9bceee6c9622a3764784a6323e0ab5ac"
           test "$(git -C dependencies/host-identify rev-parse HEAD)" = "1a5eac0b255c995022db6a3a4c0051efffa748cc"
-          python -m pip install -r requirements-security-tested.txt 'dnspython>=2.8,<3'
+          python -m pip install -r requirements-security-tested.txt 'dnspython==2.8.0'
           python -m pip install --no-deps -e dependencies/network-register -e dependencies/host-identify -e .
       - name: Exercise actual shared worker with Django and fake providers
         run: |
@@ -57,7 +57,9 @@ jobs:
           git diff --exit-code cad8959b388005192f0ab888d5fa62586a66e0cf HEAD -- verification/shared_dns/test_worker.py
           python -m pip install 'build==1.3.0' 'setuptools==80.9.0' 'wheel==0.45.1'
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
-          python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-wheel"
+          mkdir -p "$RUNNER_TEMP/dns-build/station-access"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/dns-build/station-access"
+          python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-wheel" "$RUNNER_TEMP/dns-build/station-access"
           python tools/verify-dns-wheel.py "$RUNNER_TEMP/dns-wheel"
           python -m venv "$RUNNER_TEMP/dns-wheel-install"
           "$RUNNER_TEMP/dns-wheel-install/bin/python" -m pip install --no-deps --no-compile "$RUNNER_TEMP/dns-wheel/"*.whl
@@ -82,9 +84,16 @@ jobs:
           PY
       - name: Verify pending outcomes through installed packages
         run: |
-          python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-companion-wheels" dependencies/network-register
-          python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-companion-wheels" dependencies/host-identify
-          "$RUNNER_TEMP/dns-wheel-install/bin/python" -m pip install -r requirements-security-tested.txt 'dnspython==2.8.0'
+          mkdir -p "$RUNNER_TEMP/dns-process-evidence"
+          for program in network-register host-identify; do
+            mkdir -p "$RUNNER_TEMP/dns-build/$program"
+            git -C "dependencies/$program" archive HEAD | tar -x -C "$RUNNER_TEMP/dns-build/$program"
+            SOURCE_DATE_EPOCH="$(git -C "dependencies/$program" show -s --format=%ct HEAD)" \
+              python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-companion-wheels" "$RUNNER_TEMP/dns-build/$program"
+          done
+          "$RUNNER_TEMP/dns-wheel-install/bin/python" -m pip install --no-deps --no-compile \
+            --report "$RUNNER_TEMP/dns-dependency-install.json" \
+            -r requirements-security-tested.txt 'dnspython==2.8.0'
           "$RUNNER_TEMP/dns-wheel-install/bin/python" -m pip install --no-deps --no-compile "$RUNNER_TEMP/dns-companion-wheels/"*.whl
           cd "$RUNNER_TEMP"
           dns-wheel-install/bin/python -I -B - <<'PY'
@@ -123,6 +132,57 @@ jobs:
             "$GITHUB_WORKSPACE/verification/shared_dns/test_pending_outcomes.py" \
             "$GITHUB_WORKSPACE/tests/host_registry/test_dns_lock_adoption.py" \
             "$GITHUB_WORKSPACE/tests/host_registry/test_dns_empty_bootstrap.py"
+      - name: Record installed process fixture inputs
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          from urllib.parse import urlsplit, urlunsplit
+          temporary = Path(os.environ["RUNNER_TEMP"])
+          sources = {name: subprocess.check_output(
+              ["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+              for name, path in (("station-access", "."),
+                                 ("network-register", "dependencies/network-register"),
+                                 ("host-identify", "dependencies/host-identify"))}
+          wheels = [{"name": wheel.name,
+                     "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}
+                    for directory in ("dns-wheel", "dns-companion-wheels")
+                    for wheel in sorted((temporary / directory).glob("*.whl"))]
+          assert len(wheels) == 3, wheels
+          installs = json.loads((temporary / "dns-dependency-install.json").read_text())["install"]
+          dependencies = []
+          for item in installs:
+              download = item["download_info"]
+              url = urlsplit(download["url"])
+              assert url.scheme == "https" and not url.username and not url.password
+              digest = download["archive_info"]["hashes"]["sha256"]
+              assert len(digest) == 64
+              dependencies.append({"name": item["metadata"]["name"],
+                                   "version": item["metadata"]["version"],
+                                   "sha256": digest,
+                                   "origin": urlunsplit((url.scheme, url.netloc, url.path, "", ""))})
+          evidence = {"schema": 1, "source_commits": sources, "wheels": wheels,
+                      "third_party_inputs": dependencies,
+                      "scope": "Disposable installed-package process fixture; not a station deployment"}
+          (temporary / "dns-process-evidence" / "package-inputs.json").write_text(
+              json.dumps(evidence, indent=2, sort_keys=True) + "\n")
+          PY
+      - name: Exercise installed worker across process boundaries
+        timeout-minutes: 5
+        run: |
+          python verification/shared_dns/process_acceptance.py \
+            --python "$RUNNER_TEMP/dns-wheel-install/bin/python" \
+            --output "$RUNNER_TEMP/dns-process-evidence/process-acceptance.json"
+      - name: Retain process acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: station-access-dns-process-acceptance
+          path: |
+            ${{ runner.temp }}/dns-process-evidence/
+            ${{ runner.temp }}/dns-companion-wheels/
+          retention-days: 14
+          if-no-files-found: warn
       - name: Retain CI wheel and exact RECORD evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
