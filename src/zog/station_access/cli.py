@@ -69,11 +69,12 @@ def main():
             )
 
     from django.core.wsgi import get_wsgi_application
+    from .project.managed_settings_report import wrap_wsgi
     from waitress import serve
 
     print(f"Station-access is listening on http://{options.host}:{options.port}", flush=True)
     serve(
-        get_wsgi_application(),
+        wrap_wsgi(get_wsgi_application()),
         host=options.host,
         port=options.port,
         threads=8,

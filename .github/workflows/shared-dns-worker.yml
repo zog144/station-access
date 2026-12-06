@@ -3,7 +3,7 @@ name: Shared DNS worker consumer integration
 on:
   pull_request:
   push:
-    branches: [review/shared-dns-worker-consumer-20261129, review/integrated-dns-lock-worker-20261201, review/shared-dns-pending-outcomes-20261206]
+    branches: [review/shared-dns-worker-consumer-20261129, review/integrated-dns-lock-worker-20261201, review/shared-dns-pending-outcomes-20261206, review/integrated-managed-admission-20261206]
   workflow_dispatch:
 
 permissions:
