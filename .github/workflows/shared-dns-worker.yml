@@ -3,7 +3,7 @@ name: Shared DNS worker consumer integration
 on:
   pull_request:
   push:
-    branches: [review/shared-dns-worker-consumer-20261129, review/integrated-dns-lock-worker-20261201]
+    branches: [review/shared-dns-worker-consumer-20261129, review/integrated-dns-lock-worker-20261201, review/shared-dns-pending-outcomes-20261206]
   workflow_dispatch:
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: zog144/network-register
-          ref: 0c0c3261e63194d23f3b0c7054cc5d3c6496787d
+          ref: 8c1d2d8c9bceee6c9622a3764784a6323e0ab5ac
           path: dependencies/network-register
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -36,7 +36,7 @@ jobs:
           python-version: "3.12"
       - name: Install exact source test companions
         run: |
-          test "$(git -C dependencies/network-register rev-parse HEAD)" = "0c0c3261e63194d23f3b0c7054cc5d3c6496787d"
+          test "$(git -C dependencies/network-register rev-parse HEAD)" = "8c1d2d8c9bceee6c9622a3764784a6323e0ab5ac"
           test "$(git -C dependencies/host-identify rev-parse HEAD)" = "1a5eac0b255c995022db6a3a4c0051efffa748cc"
           python -m pip install -r requirements-security-tested.txt 'dnspython>=2.8,<3'
           python -m pip install --no-deps -e dependencies/network-register -e dependencies/host-identify -e .
@@ -80,6 +80,49 @@ jobs:
           assert hashlib.sha256(p.read_bytes()).hexdigest() == "8f7c83c1a5132c83ccb003fd49841fe3d52e45471294ed6b15fc0fa5dbeb2202"
           print("INSTALLED_RECORD_PASS", len(d.files))
           PY
+      - name: Verify pending outcomes through installed packages
+        run: |
+          python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-companion-wheels" dependencies/network-register
+          python -m build --wheel --no-isolation --outdir "$RUNNER_TEMP/dns-companion-wheels" dependencies/host-identify
+          "$RUNNER_TEMP/dns-wheel-install/bin/python" -m pip install -r requirements-security-tested.txt 'dnspython==2.8.0'
+          "$RUNNER_TEMP/dns-wheel-install/bin/python" -m pip install --no-deps --no-compile "$RUNNER_TEMP/dns-companion-wheels/"*.whl
+          cd "$RUNNER_TEMP"
+          dns-wheel-install/bin/python -I -B - <<'PY'
+          import base64, hashlib, importlib.metadata as md, os, sys
+          from pathlib import Path
+          from zog.network_register import scheduled_worker
+          from zog.station_access.host_registry import dns_controller_lock
+          for module, source in (
+              (scheduled_worker, "dependencies/network-register/src/zog/network_register/scheduled_worker.py"),
+              (dns_controller_lock, "src/zog/station_access/host_registry/dns_controller_lock.py"),
+          ):
+              path = Path(module.__file__).resolve()
+              assert path.is_relative_to(Path(sys.prefix).resolve()), path
+              assert path.read_bytes() == (Path(os.environ["GITHUB_WORKSPACE"]) / source).read_bytes()
+          for name in ("network-register", "host-identify"):
+              distribution = md.distribution(name)
+              for member in distribution.files:
+                  path = Path(distribution.locate_file(member))
+                  assert path.is_file(), str(member)
+                  if str(member).endswith(".pyc"):
+                      continue
+                  if member.hash is None:
+                      assert str(member).endswith(".dist-info/RECORD"), str(member)
+                      continue
+                  raw = path.read_bytes()
+                  assert member.hash.mode == "sha256"
+                  assert member.hash.value == base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip("="), str(member)
+                  assert member.size == len(raw), str(member)
+              print("INSTALLED_COMPANION_RECORD_PASS", name, len(distribution.files))
+          PY
+          export STATION_ACCESS_STATE_DIRECTORY="$RUNNER_TEMP/dns-installed-test-state"
+          dns-wheel-install/bin/python -I -B -m pytest \
+            -c "$GITHUB_WORKSPACE/pyproject.toml" \
+            -o pythonpath="$GITHUB_WORKSPACE" -p no:cacheprovider -v \
+            "$GITHUB_WORKSPACE/verification/shared_dns/test_worker.py" \
+            "$GITHUB_WORKSPACE/verification/shared_dns/test_pending_outcomes.py" \
+            "$GITHUB_WORKSPACE/tests/host_registry/test_dns_lock_adoption.py" \
+            "$GITHUB_WORKSPACE/tests/host_registry/test_dns_empty_bootstrap.py"
       - name: Retain CI wheel and exact RECORD evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
