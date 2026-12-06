@@ -21,7 +21,20 @@ def signer():
     storage.directory(path.parent)
     key=serialization.load_pem_private_key(storage.read_owned(path,0o600),password=None)
     if not isinstance(key,Ed25519PrivateKey):raise ValueError('Ed25519 required')
+    expected=getattr(settings,"HOST_MANAGED_EXPECTED_KEY_ID","")
+    registry=getattr(settings,"HOST_MANAGED_REGISTRY_ID","")
+    if expected or registry:
+        if (not re.fullmatch(r"[a-f0-9]{64}",expected) or
+                not re.fullmatch(r"[a-z][a-z0-9-]{0,63}",registry) or
+                signatures.fingerprint(key.public_key())!=expected):
+            raise RuntimeError("Managed authority pin mismatch")
     return key
+
+
+def check_registry(value):
+    registry=getattr(settings,"HOST_MANAGED_REGISTRY_ID","")
+    if registry and value["registry_id"]!=registry:
+        raise ValueError("Wrong managed registry")
 
 
 def parse(value):
@@ -50,6 +63,7 @@ def establish(request,host_id):
         return response({'code':'managed-admission-disabled'},503)
     try:
         value=parse(body(request))
+        check_registry(value)
         authority=managed.identifier(settings.HOST_MANAGED_AUTHORITY_ID)
         if value['authority_id']!=authority:raise ValueError('Wrong authority')
         fp=request.headers.get('X-Host-Key','')
@@ -61,7 +75,6 @@ def establish(request,host_id):
             current=HostIdentity.objects.filter(pk=fp,host_id=host_id,status='approved',public_key=initial.public_key).first()
             host=Host.objects.get(pk=host_id)
             if current is None or host.archived_at:return failure()
-            identity.consume(fp,nonce,expiry)
             row=ManagedAdmission.objects.filter(host=host).first()
             fixed={'fingerprint':fp,**{name:value[name] for name in ('installation_id','state_volume_id','authority_id','registry_id')}}
             if row:
@@ -79,13 +92,18 @@ def establish(request,host_id):
             else:
                 if value['previous'] is not None:return response({'code':'managed-station-history-missing'},409)
                 claims=None
-            if claims is None:
+            new_session = claims is None
+            if new_session:
                 now=int(time.time());epoch=(row.epoch if row else 0)+1
                 claims=dict(iss=signatures.origin(settings.HOST_IDENTITY_ORIGIN),aud=authority,sub=str(host_id),
                     iat=now,exp=now+managed.LIFETIME,jti=str(uuid.uuid4()),epoch=epoch,checkpoint=str(uuid.uuid4()),
                     fingerprint=fp,installation_id=value['installation_id'],state_volume_id=value['state_volume_id'],
                     registry_id=value['registry_id'],challenge=value['challenge'],previous=value['previous'],
                     boot_id=value['boot_id'],operations=['inspect'])
+            # Every refusal above leaves replay and admission rows unchanged.
+            # Consume inside the same security transaction before signing or saving.
+            identity.consume(fp,nonce,expiry)
+            if new_session:
                 if row is None:row=ManagedAdmission(host=host,**fixed)
                 row.epoch=epoch;row.checkpoint=claims['checkpoint'];row.request=value;row.claims=claims;row.save()
                 identity.audit('managed-host','managed-session-established',fp,host,epoch=epoch)
@@ -112,6 +130,7 @@ def reconcile(request,host_id):
         if type(value) is not dict or set(value)!={'version','operation_id','journal_sha256','pending'} or type(value['version']) is not int or value['version']!=1:
             raise ValueError('Invalid recovery request')
         operation=managed.identifier(value['operation_id']);pending=parse(value['pending'])
+        check_registry(pending)
         if not isinstance(value['journal_sha256'],str) or not re.fullmatch('[a-f0-9]{64}',value['journal_sha256']):raise ValueError('Invalid digest')
         authority=managed.identifier(settings.HOST_MANAGED_AUTHORITY_ID)
         if pending['authority_id']!=authority:raise ValueError('Wrong authority')
@@ -124,7 +143,6 @@ def reconcile(request,host_id):
             current=HostIdentity.objects.filter(pk=fp,host_id=host_id,status='approved',public_key=initial.public_key).first()
             host=Host.objects.get(pk=host_id)
             if current is None or host.archived_at:return failure()
-            identity.consume(fp,nonce,expiry)
             row=ManagedAdmission.objects.filter(host=host).first()
             fixed={'fingerprint':fp,**{name:pending[name] for name in ('installation_id','state_volume_id','authority_id','registry_id')}}
             if row is None or row.request!=pending or any(str(getattr(row,k))!=v for k,v in fixed.items()):
@@ -143,6 +161,7 @@ def reconcile(request,host_id):
                 fingerprint=fp,installation_id=pending['installation_id'],state_volume_id=pending['state_volume_id'],
                 registry_id=pending['registry_id'],epoch=row.epoch,checkpoint=str(row.checkpoint),
                 session_expired_at=row.claims['exp'])
+            identity.consume(fp,nonce,expiry)
             return response({'version':1,'public_key':signatures.public_text(key.public_key()),
                 'evidence':managed.sign(claims,key,recovery.TYPE)})
     except OperationalError:return response({'code':'managed-retry'},503)

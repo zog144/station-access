@@ -1,0 +1,189 @@
+name: Managed protocol and serving settings integration
+on:
+  push:
+    branches: [review/managed-protocol-20261206, review/integrated-managed-admission-20261206]
+permissions:
+  contents: read
+jobs:
+  django-integration:
+    # Secrets are never exposed to pull requests from forks.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      STATION_ACCESS_FRONTEND_DIRECTORY: ${{ github.workspace }}/frontend/dist
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6, node24
+        with:
+          python-version: "3.12"
+
+      - name: Require explicitly accepted immutable public companion pins
+        id: pins
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          handoff = json.loads(Path("public-companion-pins.json").read_text())
+          if (handoff.get("schema") != "zog-station-public-companion-pins-v1" or
+                  handoff.get("status") != "accepted"):
+              raise SystemExit("Public companion pins lack explicit source and compatibility acceptance")
+          expected = {"zog144/host-identify":"host_identify","zog144/host-discover":"host_discover","zog144/host-install":"host_install","zog144/image-build":"image_build","zog144/box-control":"box_control","zog144/root-control":"root_control","zog144/archive-mirror":"archive_mirror","zog144/network-register":"network_register","zog144/host-deploy":"host_deploy","zog144/certify-manage":"certify_manage"}
+          dependencies = handoff["dependencies"]
+          if len(dependencies) != len(expected):
+              raise SystemExit("Companion entries must be unique and complete")
+          pinned = {item["repository"]: item["commit"] for item in dependencies}
+          if set(pinned) != set(expected):
+              raise SystemExit("Companion repositories differ from approved scope")
+          for item in dependencies:
+              if (item.get("rights_acceptance") != "accepted"
+                  or item.get("consumer_acceptance") != "accepted"
+                  or not re.fullmatch(r"[0-9a-f]{64}",
+                                     item.get("acceptance_evidence_sha256") or "")):
+                  raise SystemExit("Missing per-companion rights/consumer evidence for " + item["repository"])
+          if set(pinned) != set(expected):
+              raise SystemExit(f"Companion repository set differs: {sorted(set(pinned) ^ set(expected))}")
+          if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in pinned.values()):
+              raise SystemExit("Every companion pin must be a full immutable Git commit")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              for repository, label in expected.items():
+                  print(f"{label}={pinned[repository]}", file=outputs)
+          PY
+
+
+      - name: Check out zog144/host-identify
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/host-identify
+          ref: ${{ steps.pins.outputs.host_identify }}
+          path: dependencies/zog144/host-identify
+          persist-credentials: false
+
+      - name: Check out zog144/host-discover
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/host-discover
+          ref: ${{ steps.pins.outputs.host_discover }}
+          path: dependencies/zog144/host-discover
+          persist-credentials: false
+
+      - name: Check out zog144/host-install
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/host-install
+          ref: ${{ steps.pins.outputs.host_install }}
+          path: dependencies/zog144/host-install
+          persist-credentials: false
+
+      - name: Check out zog144/image-build
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/image-build
+          ref: ${{ steps.pins.outputs.image_build }}
+          path: dependencies/zog144/image-build
+          persist-credentials: false
+
+      - name: Check out zog144/box-control
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/box-control
+          ref: ${{ steps.pins.outputs.box_control }}
+          path: dependencies/zog144/box-control
+          persist-credentials: false
+
+      - name: Check out zog144/root-control
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/root-control
+          ref: ${{ steps.pins.outputs.root_control }}
+          path: dependencies/zog144/root-control
+          persist-credentials: false
+
+      - name: Check out zog144/archive-mirror
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/archive-mirror
+          ref: ${{ steps.pins.outputs.archive_mirror }}
+          path: dependencies/zog144/archive-mirror
+          persist-credentials: false
+
+      - name: Check out zog144/network-register
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/network-register
+          ref: ${{ steps.pins.outputs.network_register }}
+          path: dependencies/zog144/network-register
+          persist-credentials: false
+
+      - name: Check out zog144/certify-manage
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/certify-manage
+          ref: ${{ steps.pins.outputs.certify_manage }}
+          path: dependencies/zog144/certify-manage
+          persist-credentials: false
+
+      - name: Check out zog144/host-deploy
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, node24
+        with:
+          repository: zog144/host-deploy
+          ref: ${{ steps.pins.outputs.host_deploy }}
+          path: dependencies/zog144/host-deploy
+          persist-credentials: false
+
+      - name: Verify checked-out companion identities
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+          handoff = json.loads(Path("public-companion-pins.json").read_text())
+          for item in handoff["dependencies"]:
+              name = item["repository"]
+              path = Path("dependencies") / name
+              observed = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+              if observed != item["commit"]:
+                  raise SystemExit(f"Mismatch in {name}: expected {item['commit']}, observed {observed}")
+              print(f"{name}: {observed}")
+          PY
+
+      - name: Install pinned third-party and Zog components
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements-security-tested.txt
+          python -m pip install "dbus-next==0.2.3" "dnspython>=2.8,<3"
+          python -m pip install --no-deps -e dependencies/zog144/host-identify
+          python -m pip install --no-deps -e dependencies/zog144/host-discover
+          python -m pip install --no-deps -e dependencies/zog144/host-install
+          python -m pip install --no-deps -e dependencies/zog144/image-build
+          python -m pip install --no-deps -e dependencies/zog144/box-control/box-control
+          python -m pip install --no-deps -e dependencies/zog144/root-control
+          python -m pip install --no-deps -e dependencies/zog144/archive-mirror
+          python -m pip install --no-deps -e dependencies/zog144/network-register
+          python -m pip install --no-deps -e dependencies/zog144/certify-manage
+          python -m pip install --no-deps -e dependencies/zog144/host-deploy
+          python -m pip install --no-deps -e .
+          python -m pip check
+
+      - name: Verify actual imported Zog components
+        run: |
+          python - <<'PY'
+          import importlib
+          from pathlib import Path
+
+          root = (Path.cwd() / "dependencies" / "zog144").resolve()
+          for component in ["host_identify","host_discover","host_install","image_build","box_control","root_control","archive_mirror","network_register","host_deploy","certify_manage"]:
+              module = importlib.import_module("zog." + component)
+              location = Path(module.__file__).resolve()
+              if not location.is_relative_to(root):
+                  raise SystemExit(f"Unexpected module location {component}: {location}")
+              print(f"zog.{component}: {location}")
+          PY
+
+      - name: Trace signed session and expiry recovery with replay assertions
+        run: python tools/test-backend.py tests.host_registry.test_protocol_review.ProtocolReview tests.host_registry.test_configure_managed.ConfigureManagedTests tests.host_registry.test_serving_settings.ServingSettingsTests
